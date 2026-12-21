@@ -1,0 +1,8 @@
+/.local/
+.idea/
+*.log
+.env
+.env.*
+!.env.example
+/chance-picture-backend/src/main/resources/application.yml
+/chance-picture-backend/src/main/resources/application-local.*
