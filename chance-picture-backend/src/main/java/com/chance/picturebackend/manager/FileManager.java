@@ -4,10 +4,6 @@ import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.NumberUtil;
 import cn.hutool.core.util.RandomUtil;
-import com.qcloud.cos.model.PutObjectResult;
-import com.qcloud.cos.model.ciModel.persistence.ImageInfo;
-import com.qcloud.cos.model.ciModel.persistence.OriginalInfo;
-import com.chance.picturebackend.common.ResultUtils;
 import com.chance.picturebackend.config.CosClientConfig;
 import com.chance.picturebackend.exception.BusinessException;
 import com.chance.picturebackend.exception.ErrorCode;
@@ -18,10 +14,15 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
 import javax.annotation.Resource;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import java.io.File;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.Date;
-import java.util.List;
+import java.util.Iterator;
+import java.util.Locale;
 
 @Slf4j
 @Service
@@ -41,64 +42,76 @@ public class FileManager {
      * @return
      */
     public UploadPictureResult uploadPicture(MultipartFile multipartFile, String uploadPathPrefix) {
-        // 校验图片
-        validPicture(multipartFile);
-        // 图片上传地址
-        String uuid = RandomUtil.randomString(16);
-        String originalFilename = multipartFile.getOriginalFilename();
-        // 自己拼接文件上传路径，而不是使用原始文件名称，可以增强安全性
-        String uploadFilename = String.format("%s_%s.%s", DateUtil.formatDate(new Date()), uuid,
-                FileUtil.getSuffix(originalFilename));
-        String uploadPath = String.format("/%s/%s", uploadPathPrefix, uploadFilename);
+        String suffix = validatePicture(multipartFile);
+        String uploadFilename = String.format("%s_%s.%s", DateUtil.formatDate(new Date()),
+                RandomUtil.randomString(16), suffix);
+        // COS 对象键不加前导斜杠，拼接访问地址时统一添加。
+        String uploadPath = uploadPathPrefix + "/" + uploadFilename;
         File file = null;
         try {
-            // 上传文件
-            file = File.createTempFile(uploadPath, null);
+            file = File.createTempFile("picture-", "." + suffix);
             multipartFile.transferTo(file);
-            PutObjectResult putObjectResult = cosManager.putPictureObject(uploadPath, file);
-            // 获取图片信息对象
-            ImageInfo imageInfo = putObjectResult.getCiUploadResult().getOriginalInfo().getImageInfo();
-            // 计算宽高
-            int picWidth = imageInfo.getWidth();
-            int picHeight = imageInfo.getHeight();
-            double picScale = NumberUtil.round(picWidth * 1.0 / picHeight, 2).doubleValue();
-            // 封装返回结果
-            UploadPictureResult uploadPictureResult = new UploadPictureResult();
-            uploadPictureResult.setUrl(cosClientConfig.getHost() + "/" + uploadPath);
-            uploadPictureResult.setPicName(FileUtil.mainName(originalFilename));
-            uploadPictureResult.setPicSize(FileUtil.size(file));
-            uploadPictureResult.setPicWidth(picWidth);
-            uploadPictureResult.setPicHeight(picHeight);
-            uploadPictureResult.setPicScale(picScale);
-            uploadPictureResult.setPicFormat(imageInfo.getFormat());
-            // 返回可访问的地址
-            return uploadPictureResult;
+
+            // 普通 COS 上传不返回图片信息，先在本地读取并校验，避免无效文件上传到桶里。
+            UploadPictureResult result = readPictureInfo(file, suffix);
+            result.setPicName(FileUtil.mainName(multipartFile.getOriginalFilename()));
+            result.setPicSize(file.length());
+            result.setUrl(cosClientConfig.getHost().replaceFirst("/+$", "") + "/" + uploadPath);
+            cosManager.putObject(uploadPath, file);
+            return result;
+        } catch (BusinessException e) {
+            // 保留图片格式错误等参数异常，便于前端提示用户。
+            throw e;
         } catch (Exception e) {
-            log.error("图片上传到对象存储失败", e);
+            log.error("图片上传失败", e);
             throw new BusinessException(ErrorCode.SYSTEM_ERROR, "上传失败");
         } finally {
-            // 临时文件清理
-            this.deleteTempFile(file);
+            deleteTempFile(file);
         }
+    }
 
+    private String validatePicture(MultipartFile multipartFile) {
+        ThrowUtils.throwIf(multipartFile == null || multipartFile.isEmpty(), ErrorCode.PARAMS_ERROR, "文件不能为空");
+        ThrowUtils.throwIf(multipartFile.getSize() > 2 * 1024 * 1024, ErrorCode.PARAMS_ERROR, "文件大小不能超过 2MB");
+        String filename = multipartFile.getOriginalFilename();
+        ThrowUtils.throwIf(filename == null, ErrorCode.PARAMS_ERROR, "文件名不能为空");
+        String suffix = FileUtil.getSuffix(filename).toLowerCase(Locale.ROOT);
+        ThrowUtils.throwIf(!Arrays.asList("jpeg", "png", "jpg", "webp").contains(suffix),
+                ErrorCode.PARAMS_ERROR, "文件类型错误");
+        return suffix;
     }
 
     /**
-     * 校验文件
-     *
-     * @param multipartFile
+     * 仅读取图片头中的格式和尺寸，避免将整张图片解码到内存。
      */
-    private void validPicture(MultipartFile multipartFile) {
-        ThrowUtils.throwIf(multipartFile == null, ErrorCode.PARAMS_ERROR, "文件不能为空");
-        // 1. 校验文件大小
-        long fileSize = multipartFile.getSize();
-        final long ONE_M = 1024 * 1024;
-        ThrowUtils.throwIf(fileSize > 2 * ONE_M, ErrorCode.PARAMS_ERROR, "文件大小不能超过 2MB");
-        // 2. 校验文件后缀
-        String fileSuffix = FileUtil.getSuffix(multipartFile.getOriginalFilename());
-        // 允许上传的文件后缀列表（或者集合）
-        final List<String> ALLOW_FORMAT_LIST = Arrays.asList("jpeg", "png", "jpg", "webp");
-        ThrowUtils.throwIf(!ALLOW_FORMAT_LIST.contains(fileSuffix), ErrorCode.PARAMS_ERROR, "文件类型错误");
+    private UploadPictureResult readPictureInfo(File file, String suffix) {
+        try (ImageInputStream input = ImageIO.createImageInputStream(file)) {
+            ThrowUtils.throwIf(input == null, ErrorCode.SYSTEM_ERROR, "无法读取临时文件");
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+            ThrowUtils.throwIf(!readers.hasNext(), ErrorCode.PARAMS_ERROR, "无法识别图片格式");
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(input, true, true);
+                String format = reader.getFormatName().toLowerCase(Locale.ROOT);
+                // .jpg 和 .jpeg 都对应 JPEG 编码。
+                String expectedFormat = "jpg".equals(suffix) ? "jpeg" : suffix;
+                ThrowUtils.throwIf(!expectedFormat.equals(format), ErrorCode.PARAMS_ERROR, "图片格式与后缀不符");
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                ThrowUtils.throwIf(width <= 0 || height <= 0, ErrorCode.PARAMS_ERROR, "图片尺寸无效");
+
+                UploadPictureResult result = new UploadPictureResult();
+                result.setPicFormat(format);
+                result.setPicWidth(width);
+                result.setPicHeight(height);
+                result.setPicScale(NumberUtil.round((double) width / height, 2).doubleValue());
+                return result;
+            } finally {
+                reader.dispose();
+            }
+        } catch (IOException e) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "图片损坏或格式错误");
+        }
     }
 
     /**

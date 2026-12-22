@@ -57,7 +57,7 @@ public class CosManager {
         // 对图片进行处理（获取基本信息也被视作为一种图片的处理）
         PicOperations picOperations = new PicOperations();
         // 1表示：在上传图片的同时返回图片信息，需要开通数据万象，会将COS 存储桶绑定到数据万象。
-        // 目前比较穷，未开通数据万象，不要使用这个方法，上传图片。使用上面的putObject方法
+        // 目前比较穷，未开通数据万象
         picOperations.setIsPicInfo(1);
         // 构造处理参数
         putObjectRequest.setPicOperations(picOperations);
