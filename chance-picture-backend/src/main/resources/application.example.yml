@@ -12,6 +12,10 @@ spring:
     url: jdbc:mysql://127.0.0.1:3306/chance_picture?serverTimezone=Asia/Shanghai
     username: ${SPRING_DATASOURCE_USERNAME:chance}
     password: ${SPRING_DATASOURCE_PASSWORD}
+  # 开放更大的文件上传体积
+  servlet:
+    multipart:
+      max-file-size: 10MB
 mybatis-plus:
   configuration:
     # MyBatis 配置
@@ -33,4 +37,12 @@ knife4j:
       default:
         api-rule: package
         api-rule-resources:
-          - com.yupi.yupicturebackend.controller
+          - com.chance.picturebackend.controller
+## 对象存储配置（需要从腾讯云获取）
+#cos:
+#  client:
+#    host: xxx
+#    secretId: xxx
+#    secretKey: xxx
+#    region: xxx
+#    bucket: xxx
